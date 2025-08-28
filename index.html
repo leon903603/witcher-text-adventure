@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>巫師外傳 · 文字冒險（含前置場景）</title>
+  <style>
+    #backgroundWrapper { position: relative; z-index: 1; }
+    #introBlock { z-index: 9999; }
+    body{
+      color:#fff;font-family:'Courier New',monospace;background:#000;
+      min-height:100vh;margin:0;display:flex;justify-content:center;align-items:center;
+    }
+    #backgroundWrapper{
+      width:80vw;max-width:880px;height:80vw;max-height:880px;position:relative;
+      display:flex;justify-content:center;align-items:flex-end;
+      background-image:url('./img/giphy.jpg');background-size:contain;background-repeat:no-repeat;background-position:center bottom;
+      border:1px solid #222;box-shadow:0 0 40px rgba(0,0,0,.6) inset;
+    }
+    #gameContainer{
+      width:100%;height:260px;background:rgba(0,0,0,.82);border:1px solid #fff;
+      display:none;box-sizing:border-box;padding:10px;backdrop-filter:blur(2px);
+    }
+    #messages{height:68%;overflow-y:auto;margin-bottom:8px;scrollbar-width:thin}
+    .message{margin:6px 0;line-height:1.55}
+    .user{color:#0f0}.bot{color:#ff0}.sys{color:#9cf}
+    .choiceBar{display:flex;flex-wrap:wrap;gap:8px}
+    .btn{
+      padding:10px 14px;font-size:16px;color:#fff;background:rgba(0,0,0,.9);
+      border:1px solid #fff;border-radius:8px;cursor:pointer;transition:all .18s;
+    }
+    .btn:hover{transform:translateY(-1px)}
+    #introBlock{
+      width:80%;max-width:620px;background:rgba(0,0,0,.86);border:1px solid #fff;
+      position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+      padding:20px;text-align:center;display:none
+    }
+    #introButton,#startButton,#restartButton{
+      padding:14px 24px;font-size:18px;color:#fff;background:rgba(0,0,0,.88);
+      border:1px solid #fff;border-radius:8px;cursor:pointer;transition:all .2s;margin:10px 6px
+    }
+    #introButton:hover,#startButton:hover,#restartButton:hover{transform:scale(1.03)}
+    .toolbar{position:absolute;top:10px;right:10px;display:flex;gap:8px}
+    .sceneTag{position:absolute;top:10px;left:10px;padding:6px 10px;border:1px solid #fff;border-radius:8px;font-size:14px;background:rgba(0,0,0,.6);display:none}
+  </style>
+</head>
+<body>
+  <div id="introBlock">
+    <h2>歡迎來到《巫師外傳》</h2>
+    <p>在《巫師外傳》中，每一個選擇都將帶來不同的結果。你將扮演一位狼派獵魔人，在與白袍女巫莉安娜的交錯命運中前進。</p>
+    <button id="startButton">開始冒險</button>
+  </div>
+
+  <div id="backgroundWrapper">
+    <div class="toolbar">
+      <button id="introButton">遊戲介紹</button>
+      <button id="restartButton" style="display:none;">重開</button>
+    </div>
+    <div id="sceneTag" class="sceneTag">場景</div>
+
+    <div id="gameContainer">
+      <div id="messages"></div>
+      <div id="choiceBar" class="choiceBar"></div>
+    </div>
+  </div>
+
+<script>
+/* ==================== 全域狀態 ==================== */
+const messagesEl = document.getElementById('messages');
+const choiceBarEl = document.getElementById('choiceBar');
+const introBlock = document.getElementById('introBlock');
+const introButton = document.getElementById('introButton');
+const startButton = document.getElementById('startButton');
+const restartButton = document.getElementById('restartButton');
+const gameContainer = document.getElementById('gameContainer');
+const sceneTag = document.getElementById('sceneTag');
+const bgWrapper = document.getElementById('backgroundWrapper');
+
+let apiKey = "";
+let playerName = "獵魔人";
+let conversationHistory = [];
+
+// === 新增：前置固定場景狀態 ===
+let inFixedPrologue = true; // 是否仍在前置場景
+let fixedIndex = 0;         // 當前前置場景索引
+
+/* ==================== 工具 ==================== */
+function appendMessage(text, cls='bot'){ 
+  const d=document.createElement('div'); 
+  d.className=`message ${cls}`; 
+  d.innerHTML = text.replace(/\n/g, '<br>'); 
+  messagesEl.appendChild(d); 
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+function clearChoices(){ choiceBarEl.innerHTML=''; }
+function showChoices(choices, handler){
+  clearChoices();
+  choices.forEach(ch=>{
+    const b=document.createElement('button');
+    b.className='btn'; b.textContent=ch;
+    b.onclick=()=>handler(ch);
+    choiceBarEl.appendChild(b);
+  });
+}
+
+/* ==================== 解析 LLM 回傳 ==================== */
+function parseTurn(raw){
+  const sceneMatch = raw.match(/<Scene>:\s*([^\n\r]+)/i);
+  const storyMatch = raw.match(/<Story>:\s*([\s\S]*?)<Choices>/i);
+  const choiceBlock = raw.match(/<Choices>:\s*([\s\S]*)$/i);
+
+  const scene = sceneMatch ? sceneMatch[1].trim() : '';
+  const story = storyMatch ? storyMatch[1].trim() : raw.trim();
+  let choices = [];
+
+  if(choiceBlock){
+    const lines = choiceBlock[1].split('\n').map(s=>s.trim()).filter(Boolean);
+    for(const ln of lines){
+      const m = ln.match(/^-+\s*(.+)$/);
+      if(m && m[1]) choices.push(m[1].trim());
+    }
+  }
+  return { scene, story, choices };
+}
+
+function setScene(sceneKey){
+  const k = (sceneKey||'').toLowerCase();
+  const SCENE_MAP = {
+    "prologue":         { zh:"前言",                 img:"./img/sky1.jpg" },
+    "characters-1":     { zh:"人物介紹 · 獵魔人",   img:"./img/char_witcher.jpg" },
+    "characters-2":     { zh:"人物介紹 · 莉安娜",   img:"./img/char_liana.jpg" },
+    "lakeside":         { zh:"湖畔",                img:"./img/1.jpg" },
+    "night":            { zh:"夜晚",               img:"./img/2.jpg" },
+    "forest":           { zh:"森林",               img:"./img/3.jpg" },
+    "final battle":     { zh:"最後的戰鬥",         img:"./img/4.jpg" },
+    "village morning":  { zh:"村莊，早晨",         img:"./img/5.jpg" }
+  };
+  const meta = SCENE_MAP[k] || null;
+  sceneTag.style.display='block';
+  if(meta){
+    sceneTag.textContent = `場景：${meta.zh}`;
+    bgWrapper.style.backgroundImage = `url('${meta.img}')`;
+  }else{
+    sceneTag.textContent = `場景：${sceneKey}`;
+  }
+}
+
+function renderTurn(text){
+  const { scene, story, choices } = parseTurn(text);
+  if(scene) setScene(scene);
+  appendMessage(story,'bot');
+  if(choices.length > 0) showChoices(choices, sendChoice);
+}
+
+/* ==================== 前置固定場景（不交給 AI） ==================== */
+function buildFixedScenes(){
+  return [
+    {
+      scene: 'prologue',
+      story: `在這片虛構的幻想大陸上，因為天球交會 (Conjunction of the Spheres) 將無數異界的生物與力量帶入此世。
+使人類、怪物與魔法共存於這片大地。
+於是，為了對抗怪物，人類中誕生了獵魔人——經過殘酷的藥劑與變異改造，成為專門獵殺怪物的劍客，斬惡的鋼劍與斬魔的銀劍是他們的標誌。
+然而，世人對他們既畏懼又依賴。`,
+      choices: ['繼續閱讀，了解主要角色。']
+    },
+    {
+      scene: 'characters-1',
+      story: `【${playerName}】
+冷漠寡言的獅鷲派獵魔人，因為過去失去同伴的創痛，使他習慣與人保持距離。
+他雖然攜帶銀劍與鋼劍，但更擅長以法印作戰，行走於人與怪物之間的灰色地帶。`,
+      choices: ['下一位角色 → 莉安娜']
+    },
+    {
+      scene: 'characters-2',
+      story: `【莉安娜】
+心地善良的白袍女巫。與多數在政治角力中盤旋的術士不同，她僅繼承了家族簡單的魔法傳承，並守護著一枚神秘的傳家寶水晶。
+她相信理性與慈悲的力量，卻也在命運的牽引下被捲入黑暗。`,
+      choices: ['進入冒險。']
+    }
+  ];
+}
+
+function renderFixedScene(idx){
+  const fixed = buildFixedScenes();
+  const cur = fixed[idx];
+  if(!cur) return;
+  setScene(cur.scene);
+  appendMessage(cur.story,'bot');
+  showChoices(cur.choices, handleFixedChoice);
+}
+
+function handleFixedChoice(choice){
+  const fixed = buildFixedScenes();
+  appendMessage('>> '+choice,'user');
+  fixedIndex++;
+  if(fixedIndex < fixed.length){
+    // 下一段固定場景
+    renderFixedScene(fixedIndex);
+  }else{
+    // 固定場景結束，交給 AI：從 lakeside 開始
+    inFixedPrologue = false;
+    startAIStory();
+  }
+}
+
+/* ==================== API 呼叫 ==================== */
+async function callGemini(userInput){
+  conversationHistory.push({ role:"user", parts:[{text:userInput}] });
+  try {
+    const resp = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key=" + apiKey,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: conversationHistory,
+          generationConfig: {
+            temperature: 0.8,
+            topP: 0.8,
+            topK: 40,
+            maxOutputTokens: 512
+          }
+        })
+      }
+    );
+
+    const data = await resp.json();
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "（模型沒有回覆）";
+    conversationHistory.push({ role:"model", parts:[{text:reply}] });
+    return reply;
+  } catch(err) {
+    return "錯誤: " + err;
+  }
+}
+
+/* ==================== 遊戲流程 ==================== */
+async function startGame(){
+  apiKey = prompt("請輸入你的 Gemini API key:", "");
+  if(!apiKey){ alert("必須輸入 API key 才能開始遊戲"); return; }
+
+  const n = prompt("請輸入你的獵魔人名稱：","傑洛特");
+  playerName = (n && n.trim())? n.trim():"無名者";
+
+  introBlock.style.display='none'; introButton.style.display='none';
+  gameContainer.style.display='inline'; restartButton.style.display='inline-block';
+  messagesEl.innerHTML=''; choiceBarEl.innerHTML='';
+  inFixedPrologue = true; fixedIndex = 0;
+
+  appendMessage(`歡迎，${playerName}。冒險開始。`,'sys');
+
+  // 先顯示固定前置場景
+  renderFixedScene(fixedIndex);
+}
+
+async function startAIStory(){
+  messagesEl.innerHTML += ''; // 保留既有對話
+
+  // 重置/建立對話指令，宣告從 lakeside 開始
+  conversationHistory = [];
+  conversationHistory.push({role:"user", parts:[{text:`
+You are a text-adventure game engine.  
+Follow the script strictly, and start **from Scene: lakeside.
+Always output in the required format (see bottom).  
+All story and choices must be in **Traditional Chinese**.  
+Only the <Scene> tag should use English keywords from the list.  
+
+---
+**Game Title**: The Witcher: Side Story  
+
+**World Background**:  
+Use the established universe of *The Witcher* as the setting.  
+The world has been shaped by the Conjunction of the Spheres, bringing monsters and magic into the Continent.  
+Witchers are mutated monster-slayers who wield steel and silver swords, both feared and relied upon by society.  
+
+**Game Background**:  
+The player takes the role of ${playerName}, a Griffin School witcher .  
+Throughout the adventure, the player must decide whether to accept the help of Liana, a kind white-robed sorceress, and how to interact with her.  
+These choices will affect the relationship between ${playerName} and Liana, ultimately shaping their fate.  
+
+**Main Characters**:  
+- ${playerName}: A reserved and taciturn witcher of the Griffin School.
+Scarred by the loss of his companions in the past, he has grown accustomed to keeping others at a distance.
+Though he carries both silver and steel swords, he excels more in the use of Signs(magical glyphs).
+- Liana: A kind-hearted sorceress clad in white robes.
+Unlike most mages entangled in politics and power struggles, she has inherited only a modest magical lineage from her family. She protects a mysterious heirloom crystal passed down through generations.
+She believes in reason and compassion, yet fate draws her inexorably into the shadows.
+
+Game Script Flow:
+
+Act I:
+(Scene: Lakeside)
+${userName} is hunting an abnormally strong water wraith by the lake. A sorceress named Liana appears, saying she is searching for her lost crystal.
+
+Choice A: Accept Liana’s help (proceeds to Act II)
+
+Choice B: Refuse Liana’s help (proceeds to Act II)
+
+Act II:
+(Scene: Night)
+
+Case 1:
+If Choice A was made in Act I:
+${userName} and Liana walk along a village path. Villagers see a witcher traveling with a sorceress as an ill omen, yet the two share a romantic night at the inn.
+
+Choice A1: Stay with Liana and help her search for the crystal (proceeds directly to Forest scene).
+
+Choice A2: Leave before dawn to hunt monsters alone (proceeds directly to Forest scene).
+
+Case 2:
+If Choice B was made in Act I:
+${userName} walks the village road alone, and upon entering an inn, encounters Liana by chance.
+
+Choice B1: Approach Liana; she greets ${userName}, and they set out together (proceeds directly to Forest scene).
+
+Choice B2: Avoid trouble and turn away (proceeds directly to Forest scene).
+
+Act III:
+(Scene: Forest)
+
+Case 1:
+If Choice A1 or B1 was made in Act II:
+${userName} and Liana fight through twisted beasts in the eerie woods. It becomes clear the enemy is a Leshen who has stolen Liana’s crystal. If it fully masters the crystal, it will be nearly unstoppable.
+
+Choice A1: Unleash a full Igni sign (fire spell) to end the fight quickly (proceeds to Act IV).
+
+Choice A2: Shield Liana, sacrificing the chance to unleash Igni at full power (proceeds to Act IV).
+
+Case 2:
+If Choice A2 or B2 was made in Act II:
+${userName} battles alone, wielding Igni against the Leshen’s attacks.
+
+Choice B1: Unleash a full Igni sign to end the fight quickly (proceeds to Act IV).
+
+Choice B2: Draw the silver sword, relying on weaker swordsmanship (proceeds to Act IV).
+
+Act IV:
+(Scene: Final Battle)
+
+Case 1:
+If Choice A1 (from Act III):
+${userName} sends Liana back to the village for safety, then faces the Leshen alone before it fully masters the crystal. (Ending 1 – proceeds to Final Scene)
+
+Case 2:
+If Choice B1 (from Act III):
+${userName} unleashes Igni, battling the Leshen before it fully masters the crystal. (Ending 2 – proceeds to Final Scene)
+
+Case 3:
+If Choice A2 (from Act III):
+${userName} and Liana face the Leshen together. Though the monster has fully mastered the crystal, Liana’s magical knowledge turns the tide. (Ending 3 – proceeds to Final Scene)
+
+Case 4:
+If Choice B2 (from Act III):
+Relying on swordplay gives the Leshen enough time to fully master the crystal, leaving ${userName} mortally wounded. (Ending 4 – proceeds to Final Scene)
+
+Final Scene:
+(Scene: Village Morning)
+
+Ending 1: ${userName} returns with the spoils and the crystal. Liana greets him joyfully.
+
+Ending 2: ${userName} defeats the Leshen easily but chooses not to return the crystal, inviting new troubles to come.
+
+Ending 3: ${userName} and Liana defeat the Leshen together, forging a bond of friendship.
+
+Ending 4: Mortally wounded, ${userName} barely survives thanks to witcher mutations and alchemy, returning to his school to serve as a mentor.
+
+Choice: Restart the game (returns to Prologue).
+
+<Scene>: The current scene name.
+<Story>: The story text of the current scene.
+<Choices>: At each turn, provide available options based strictly on the script.
+
+⚠️ Rules:
+
+Always follow the above format.
+
+Only write the story and choices — do not choose on behalf of the player.
+
+Story should be expanded with dialogue and ${userName}’s inner thoughts, not just the outline
+
+`}]});
+
+  const first = await callGemini("（從 lakeside 開始）請輸出第一段劇情，遵守格式與規則。");
+  renderTurn(first);
+}
+
+/* ==================== 玩家選擇 ==================== */
+async function sendChoice(choice){
+  // 若仍在前置固定場景，交由固定場景的選擇處理
+  if(inFixedPrologue){
+    handleFixedChoice(choice);
+    return;
+  }
+  appendMessage(">> "+choice,"user");
+  const reply = await callGemini("我選擇："+choice+"。請繼續劇情，保持相同格式。");
+  renderTurn(reply);
+}
+
+/* ==================== 綁定 ==================== */
+introButton.onclick=()=>{ introBlock.style.display='block'; introButton.style.display='none'; };
+startButton.onclick=startGame;
+restartButton.onclick=startGame;
+
+// 預設 Intro 收合
+introBlock.style.display='none';
+</script>
+</body>
+</html>
